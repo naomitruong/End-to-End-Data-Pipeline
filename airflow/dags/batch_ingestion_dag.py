@@ -4,13 +4,16 @@ from datetime import datetime, timedelta
 
 import boto3
 import pandas as pd
-from airflow.operators.bash import BashOperator
+# from airflow.operators.bash import BashOperator
 from airflow.operators.python import PythonOperator
 from airflow.providers.mysql.hooks.mysql import MySqlHook
 from airflow.providers.postgres.hooks.postgres import PostgresHook
+from airflow.providers.docker.operators.docker import DockerOperator
 
 import great_expectations as ge
 from airflow import DAG
+
+import io
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +22,10 @@ MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "http://minio:9000")
 MINIO_ACCESS_KEY = os.getenv("MINIO_ROOT_USER", "minio")
 MINIO_SECRET_KEY = os.getenv("MINIO_ROOT_PASSWORD", "minio_secret_2024")
 MINIO_BUCKET_RAW = os.getenv("MINIO_BUCKET_RAW", "raw-data")
+MINIO_BUCKET_PROCESSED = os.getenv("MINIO_BUCKET_PROCESSED", "processed-data")
+SPARK_DOCKER_IMAGE = os.getenv("SPARK_DOCKER_IMAGE", "pipeline-spark:3.5.3")
+SPARK_MASTER_URL = os.getenv("SPARK_MASTER_URL", "spark://spark-master:7077")
+
 
 default_args = {
     "owner": "data-engineering",
@@ -80,8 +87,49 @@ def load_to_minio(**kwargs):
 
 
 def load_to_postgres(**kwargs):
-    """Load transformed data into PostgreSQL."""
-    logger.info("Loading data into PostgreSQL...")
+    """Load transformed CSV parts from MinIO into PostgreSQL."""
+    logger.info("Loading transformed data into PostgreSQL...")
+    s3 = boto3.client(
+        "s3",
+        endpoint_url= MINIO_ENDPOINT,
+        aws_access_key_id = MINIO_ACCESS_KEY,
+        aws_secret_access_key = MINIO_SECRET_KEY,
+        region_name="us-east-1",
+    )
+    prefix = "orders_transformed.parquet/"
+    keys=[]
+    continuation_token = None
+    while True:
+        listing_params= {
+            "Bucket": MINIO_BUCKET_PROCESSED,
+            "Prefix": prefix,
+        }
+
+        if continuation_token:
+            listing_params["ContinuationToken"] = continuation_token
+        
+        resp = s3.list_objects_v2(**listing_params)
+        for obj in resp.get("Contents",[]):
+            key = obj["Key"]
+            if "part-" in key and key.endswith(".parquet"):
+                keys.append(key)
+
+        if not resp.get("IsTruncated"):
+            break
+        continuation_token = resp.get("NextContinuationToken")
+    if not keys:
+        raise FileNotFoundError(
+            f"No Spark Parquet parts under s3://{MINIO_BUCKET_PROCESSED}/{prefix}"
+        )
+
+    frames= []
+
+    for key in sorted(keys):
+        body = s3.get_object(Bucket=MINIO_BUCKET_PROCESSED, Key=key)["Body"].read()
+        frames.append(pd.read_parquet(io.BytesIO(body), engine="pyarrow"))
+
+    df = pd.concat(frames, ignore_index=True)
+
     pg_hook = PostgresHook(postgres_conn_id="postgres_default")
 
     pg_hook.run("""
@@ -94,7 +142,6 @@ def load_to_postgres(**kwargs):
     """)
     pg_hook.run("TRUNCATE TABLE orders_transformed")
 
-    df = pd.read_csv("/tmp/transformed_orders.csv")
     rows_loaded = 0
     for _, row in df.iterrows():
         pg_hook.run(
@@ -111,6 +158,14 @@ def load_to_postgres(**kwargs):
 
     logger.info("Loaded %d records into PostgreSQL.", rows_loaded)
 
+spark_submit_cmd = [
+    "/opt/spark/bin/spark-submit",
+    "--master",
+    SPARK_MASTER_URL,
+    "--deploy-mode",
+    "client",
+    "/opt/spark_jobs/spark_batch_job.py",
+]
 
 with DAG(
     dag_id="batch_ingestion_dag",
@@ -138,9 +193,20 @@ with DAG(
         execution_timeout=timedelta(minutes=10),
     )
 
-    spark_transform_task = BashOperator(
+    spark_transform_task = DockerOperator(
         task_id="spark_transform",
-        bash_command="spark-submit --master local[2] /opt/spark_jobs/spark_batch_job.py",
+        image=SPARK_DOCKER_IMAGE,
+        command=spark_submit_cmd,
+        docker_url="unix://var/run/docker.sock",
+        api_version="auto",
+        network_mode="pipeline-network",
+        auto_remove=True,
+        mount_tmp_dir=False,
+        environment={
+            "MINIO_ENDPOINT": os.getenv("MINIO_ENDPOINT", "http://minio:9000"),
+            "MINIO_ROOT_USER": MINIO_ACCESS_KEY,
+            "MINIO_ROOT_PASSWORD": MINIO_SECRET_KEY,
+        },
         execution_timeout=timedelta(minutes=30),
     )
 

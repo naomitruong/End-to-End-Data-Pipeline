@@ -14,10 +14,11 @@ RUN pip install --no-cache-dir \
     pandas==2.0.3 \
     psycopg2-binary==2.9.9 \
     kafka-python==2.0.2 && \
-    pip install --no-cache-dir --no-deps great-expectations==0.17.23 && \
+    # pip install --no-cache-dir --no-deps great-expectations==0.17.23 && \
     pip install --no-cache-dir \
     altair jsonschema marshmallow pyparsing ruamel.yaml typing-extensions \
-    tzlocal requests tqdm colorama mistune
+    tzlocal requests tqdm colorama mistune ipython==8.12.3 jsonpatch==1.33  \
+    "pydantic>=1.9.2,<2" "scipy>=1.6.0,<1.11"
 
 # Download required JARs for S3A, Kafka, and PostgreSQL connectivity
 ENV SPARK_JARS_DIR=/opt/spark/jars

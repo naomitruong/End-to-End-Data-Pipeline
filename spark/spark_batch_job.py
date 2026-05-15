@@ -1,15 +1,17 @@
-import glob
+
 import logging
 import os
-import shutil
+# import glob
+# import shutil
 import sys
 
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import col, count, current_timestamp
 from pyspark.sql.functions import sum as spark_sum
 from pyspark.sql.utils import AnalysisException
+from pyspark.sql import functions as F
 
-import great_expectations as ge
+# import great_expectations as ge
 
 logging.basicConfig(
     level=logging.INFO,
@@ -22,27 +24,42 @@ MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "http://minio:9000")
 MINIO_ACCESS_KEY = os.getenv("MINIO_ROOT_USER", "minio")
 MINIO_SECRET_KEY = os.getenv("MINIO_ROOT_PASSWORD", "minio_secret_2024")
 RAW_DATA_PATH = "s3a://raw-data/orders/orders.csv"
-PROCESSED_DATA_PATH = "s3a://processed-data/orders_transformed.csv"
-LOCAL_OUTPUT_DIR = "/tmp/transformed_orders"
-LOCAL_OUTPUT_FILE = "/tmp/transformed_orders.csv"
+PROCESSED_DATA_PATH = "s3a://processed-data/orders_transformed.parquet"
+# LOCAL_OUTPUT_DIR = "/tmp/transformed_orders"
+# LOCAL_OUTPUT_FILE = "/tmp/transformed_orders.csv"
 
 
 def validate_schema(df):
-    """Validate DataFrame schema using Great Expectations."""
-    logger.info("Validating schema with Great Expectations...")
-    ge_df = ge.from_pandas(df.toPandas())
+    """Validate DataFrame schema using PySpark."""
+    logger.info("Validating data with PySpark checks...")
+    row = (
+        df.select(
+            F.sum(F.when(F.col("order_id").isNull(),1).otherwise(0)).alias("bad_order_id_null"),
+            F.sum(F.when(F.col("customer_id").isNull() | (F.col("customer_id")<1),1).otherwise(0)).alias("bad_customer_id"),
+            F.sum(F.when(F.col("amount").isNull()| (F.col("amount")< F.lit(0.01)),1).otherwise(0)).alias("bad_amount"),
+        ).first()
+    )
 
-    result = ge_df.expect_column_values_to_not_be_null("order_id")
-    if not result.success:
+    if row["bad_order_id_null"] > 0:
         raise ValueError("Validation failed: 'order_id' contains null values")
+    if row["bad_customer_id"] > 0:
+        raise ValueError("Validation failed: 'customer_id' contains null or invalid values")
+    if row["bad_amount"] > 0:
+        raise ValueError("Validation failed: 'amount' contains null or invalid values")
 
-    result = ge_df.expect_column_values_to_be_between("customer_id", min_value=1)
-    if not result.success:
-        raise ValueError("Validation failed: 'customer_id' is not positive")
+    # ge_df = ge.from_pandas(df.toPandas())
 
-    result = ge_df.expect_column_values_to_be_between("amount", min_value=0.01)
-    if not result.success:
-        raise ValueError("Validation failed: 'amount' contains zero or negative values")
+    # result = ge_df.expect_column_values_to_not_be_null("order_id")
+    # if not result.success:
+    #     raise ValueError("Validation failed: 'order_id' contains null values")
+
+    # result = ge_df.expect_column_values_to_be_between("customer_id", min_value=1)
+    # if not result.success:
+    #     raise ValueError("Validation failed: 'customer_id' is not positive")
+
+    # result = ge_df.expect_column_values_to_be_between("amount", min_value=0.01)
+    # if not result.success:
+    #     raise ValueError("Validation failed: 'amount' contains zero or negative values")
 
     logger.info("Schema validation passed.")
 
@@ -89,18 +106,21 @@ def main():
         final_count = df_transformed.count()
         logger.info("Final record count: %d", final_count)
 
-        logger.info("Writing transformed data to MinIO...")
-        df_transformed.write.mode("overwrite").option("header", "true").csv(PROCESSED_DATA_PATH)
+        # logger.info("Writing transformed data to MinIO...")
+        # df_transformed.write.mode("overwrite").option("header", "true").csv(PROCESSED_DATA_PATH)
 
-        logger.info("Writing transformed data to local storage...")
-        df_transformed.coalesce(1).write.mode("overwrite").option("header", "true").csv(LOCAL_OUTPUT_DIR)
+        # logger.info("Writing transformed data to local storage...")
+        # df_transformed.coalesce(1).write.mode("overwrite").option("header", "true").csv(LOCAL_OUTPUT_DIR)
 
-        csv_files = glob.glob(f"{LOCAL_OUTPUT_DIR}/part-*.csv")
-        if csv_files:
-            shutil.move(csv_files[0], LOCAL_OUTPUT_FILE)
-            logger.info("Transformed file written to %s", LOCAL_OUTPUT_FILE)
-        else:
-            logger.warning("No CSV files found after transformation.")
+        # csv_files = glob.glob(f"{LOCAL_OUTPUT_DIR}/part-*.csv")
+        # if csv_files:
+        #     shutil.move(csv_files[0], LOCAL_OUTPUT_FILE)
+        #     logger.info("Transformed file written to %s", LOCAL_OUTPUT_FILE)
+        # else:
+        #     logger.warning("No CSV files found after transformation.")
+        logger.info("Writing transformed data to MinIO (single partition)")
+        df_transformed.coalesce(1).write.mode("overwrite").option("header","true").parquet(PROCESSED_DATA_PATH)
+
 
         spark.stop()
         logger.info("Batch ETL completed successfully.")

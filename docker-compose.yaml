@@ -239,7 +239,7 @@ services:
           cpus: '0.5'
           memory: 512M
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD-SHELL", "mc ready local || exit 1"]
       interval: 15s
       timeout: 10s
       retries: 5
@@ -285,32 +285,15 @@ services:
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: "False"
-    command: >
-      bash -c "
-      airflow db migrate &&
-      airflow users create
-        --username $${AIRFLOW_ADMIN_USER:-admin}
-        --password $${AIRFLOW_ADMIN_PASSWORD:-admin}
-        --firstname Admin
-        --lastname User
-        --role Admin
-        --email admin@pipeline.local || true &&
-      airflow connections add mysql_default
-        --conn-type mysql
-        --conn-host mysql
-        --conn-port 3306
-        --conn-login $${MYSQL_USER}
-        --conn-password $${MYSQL_PASSWORD}
-        --conn-schema $${MYSQL_DATABASE} || true &&
-      airflow connections add postgres_default
-        --conn-type postgres
-        --conn-host postgres
-        --conn-port 5432
-        --conn-login $${POSTGRES_USER}
-        --conn-password $${POSTGRES_PASSWORD}
-        --conn-schema $${POSTGRES_DB} || true &&
-      echo 'Airflow initialization complete.'
-      "
+    command:
+      - bash
+      - -c
+      - |
+        airflow db migrate
+        airflow users create --username "$${AIRFLOW_ADMIN_USER:-admin}" --password "$${AIRFLOW_ADMIN_PASSWORD:-admin}" --firstname Admin --lastname User --role Admin --email admin@pipeline.local || true
+        airflow connections add mysql_default --conn-type mysql --conn-host mysql --conn-port 3306 --conn-login "$${MYSQL_USER}" --conn-password "$${MYSQL_PASSWORD}" --conn-schema "$${MYSQL_DATABASE}" || true
+        airflow connections add postgres_default --conn-type postgres --conn-host postgres --conn-port 5432 --conn-login "$${POSTGRES_USER}" --conn-password "$${POSTGRES_PASSWORD}" --conn-schema "$${POSTGRES_DB}" || true
+        echo 'Airflow initialization complete.'
     restart: "no"
     labels:
       com.pipeline.component: "airflow-init"
@@ -379,6 +362,10 @@ services:
         max-size: "10m"
         max-file: "3"
     depends_on:
+      minio:
+        condition: service_healthy
+      spark-worker:
+        condition: service_healthy
       airflow-init:
         condition: service_completed_successfully
       postgres:
@@ -394,6 +381,7 @@ services:
       - airflow_logs:/opt/airflow/logs
       - ./airflow/plugins:/opt/airflow/plugins:ro
       - ./great_expectations:/opt/airflow/great_expectations:ro
+      - /var/run/docker.sock:/var/run/docker.sock
     deploy:
       resources:
         limits:
@@ -411,11 +399,34 @@ services:
     networks:
       - pipeline-network
 
+  akhq:
+    image: tchiotludo/akhq:0.25.1
+    container_name: akhq
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      AKHQ_CONFIGURATION: |
+        akhq:
+          connections:
+            pipeline-kafka:
+              properties:
+                bootstrap.servers: "kafka:29092"
+
+    ports:
+      - "8085:8080"
+
+    networks:
+      - pipeline-network
+
+
   # ============================================================
   # APACHE SPARK
   # ============================================================
   spark-master:
     build: ./spark
+    image: pipeline-spark:3.5.3
     container_name: spark-master
     restart: unless-stopped
     logging:
@@ -454,6 +465,7 @@ services:
 
   spark-worker:
     build: ./spark
+    image: pipeline-spark:3.5.3
     container_name: spark-worker
     restart: unless-stopped
     logging:
@@ -481,7 +493,7 @@ services:
           cpus: '2.0'
           memory: 4G
     healthcheck:
-      test: ["CMD-SHELL", "ps aux | grep '[s]park.worker' || exit 1"]
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8081/"]
       interval: 30s
       timeout: 10s
       retries: 3
