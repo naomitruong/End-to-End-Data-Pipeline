@@ -3231,7 +3231,7 @@
       ],
       "sources": {
         "https://api.nuget.org/v3/index.json": {},
-        "https://nuget.pkg.github.com/hoangsonww/index.json": {}
+        "https://nuget.pkg.github.com/naomitruong/index.json": {}
       },
       "frameworks": {
         "net8.0": {

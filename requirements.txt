@@ -5,6 +5,7 @@ requests==2.31.0
 psycopg2-binary==2.9.9
 kafka-python==2.0.2
 great-expectations==0.18.8
+pyspark==3.5.3
 
 # Storage integrations
 pymongo==4.6.1

@@ -53,7 +53,8 @@ def check_kafka_consumer_lag(**kwargs):
             bootstrap_servers=KAFKA_BROKER,
             group_id=CONSUMER_GROUP,
             enable_auto_commit=False,
-            request_timeout_ms=10000,
+            session_timeout_ms=10000,
+            request_timeout_ms=30000,
         )
 
         partitions = consumer.partitions_for_topic(KAFKA_TOPIC)

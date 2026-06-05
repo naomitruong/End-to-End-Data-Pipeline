@@ -156,7 +156,7 @@ Staging Tables --> Dimension Load (customers, products, dates, devices) --> Fact
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/hoangsonww/End-to-End-Data-Pipeline.git
+git clone https://github.com/naomitruong/End-to-End-Data-Pipeline.git
 cd End-to-End-Data-Pipeline
 
 # 2. Create environment file
@@ -575,4 +575,4 @@ This project is licensed under the [MIT License](https://opensource.org/licenses
 
 ---
 
-For questions or feedback, reach out on [GitHub](https://github.com/hoangsonww).
+For questions or feedback, reach out on [GitHub](https://github.com/naomitruong).

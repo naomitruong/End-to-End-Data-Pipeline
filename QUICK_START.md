@@ -14,7 +14,7 @@ Get the E2E Data Pipeline running locally in under 5 minutes.
 ## 1. Clone & Configure
 
 ```bash
-git clone https://github.com/hoangsonww/End-to-End-Data-Pipeline.git
+git clone https://github.com/naomitruong/End-to-End-Data-Pipeline.git
 cd End-to-End-Data-Pipeline
 
 # Create environment file from template
@@ -183,7 +183,7 @@ make deploy-lite
 
 # Any VM (DigitalOcean droplet, bare metal, etc.)
 ssh your-server
-git clone https://github.com/hoangsonww/End-to-End-Data-Pipeline.git
+git clone https://github.com/naomitruong/End-to-End-Data-Pipeline.git
 cd End-to-End-Data-Pipeline && cp .env.example .env
 make deploy-local
 ```
