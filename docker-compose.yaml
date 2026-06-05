@@ -76,6 +76,38 @@ services:
     networks:
       - pipeline-network
 
+  akhq:
+    image: tchiotludo/akhq:0.25.1
+    container_name: akhq
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8082:8080"   
+    environment:
+      AKHQ_CONFIGURATION: |
+        akhq:
+          connections:
+            pipeline-kafka:
+              properties:
+                bootstrap.servers: "kafka:29092"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+    labels:
+      com.pipeline.component: "akhq"
+      com.pipeline.tier: "data"
+    networks:
+      - pipeline-network
+
   # ============================================================
   # DATABASES
   # ============================================================
@@ -134,6 +166,7 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init_mlflow_db.sql:/docker-entrypoint-initdb.d/init_mlflow_db.sql:ro
       - ./scripts/init_warehouse.sql:/docker-entrypoint-initdb.d/init_warehouse.sql:ro
     deploy:
       resources:
@@ -239,7 +272,7 @@ services:
           cpus: '0.5'
           memory: 512M
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD-SHELL", "mc ready local || exit 1"]
       interval: 15s
       timeout: 10s
       retries: 5
@@ -285,32 +318,15 @@ services:
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: "False"
-    command: >
-      bash -c "
-      airflow db migrate &&
-      airflow users create
-        --username $${AIRFLOW_ADMIN_USER:-admin}
-        --password $${AIRFLOW_ADMIN_PASSWORD:-admin}
-        --firstname Admin
-        --lastname User
-        --role Admin
-        --email admin@pipeline.local || true &&
-      airflow connections add mysql_default
-        --conn-type mysql
-        --conn-host mysql
-        --conn-port 3306
-        --conn-login $${MYSQL_USER}
-        --conn-password $${MYSQL_PASSWORD}
-        --conn-schema $${MYSQL_DATABASE} || true &&
-      airflow connections add postgres_default
-        --conn-type postgres
-        --conn-host postgres
-        --conn-port 5432
-        --conn-login $${POSTGRES_USER}
-        --conn-password $${POSTGRES_PASSWORD}
-        --conn-schema $${POSTGRES_DB} || true &&
-      echo 'Airflow initialization complete.'
-      "
+    command:
+      - bash
+      - -c
+      - |
+        airflow db migrate
+        airflow users create --username "$${AIRFLOW_ADMIN_USER:-admin}" --password "$${AIRFLOW_ADMIN_PASSWORD:-admin}" --firstname Admin --lastname User --role Admin --email admin@pipeline.local || true
+        airflow connections add mysql_default --conn-type mysql --conn-host mysql --conn-port 3306 --conn-login "$${MYSQL_USER}" --conn-password "$${MYSQL_PASSWORD}" --conn-schema "$${MYSQL_DATABASE}" || true
+        airflow connections add postgres_default --conn-type postgres --conn-host postgres --conn-port 5432 --conn-login "$${POSTGRES_USER}" --conn-password "$${POSTGRES_PASSWORD}" --conn-schema "$${POSTGRES_DB}" || true
+        echo 'Airflow initialization complete.'
     restart: "no"
     labels:
       com.pipeline.component: "airflow-init"
@@ -352,6 +368,7 @@ services:
       - airflow_logs:/opt/airflow/logs
       - ./airflow/plugins:/opt/airflow/plugins:ro
       - ./great_expectations:/opt/airflow/great_expectations:ro
+      - ./spark:/opt/spark_jobs:ro
     deploy:
       resources:
         limits:
@@ -394,6 +411,7 @@ services:
       - airflow_logs:/opt/airflow/logs
       - ./airflow/plugins:/opt/airflow/plugins:ro
       - ./great_expectations:/opt/airflow/great_expectations:ro
+      - ./spark:/opt/spark_jobs:ro
     deploy:
       resources:
         limits:
@@ -531,7 +549,10 @@ services:
   # ML & TIME-SERIES
   # ============================================================
   mlflow:
-    image: ghcr.io/mlflow/mlflow:v2.9.2
+    build:
+      context: ./ml
+      dockerfile: Dockerfile
+    image: pipeline-mlflow:v2.9.2
     container_name: mlflow
     restart: unless-stopped
     logging:
@@ -540,7 +561,7 @@ services:
         max-size: "10m"
         max-file: "3"
     environment:
-      MLFLOW_BACKEND_STORE_URI: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      MLFLOW_BACKEND_STORE_URI: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${MLFLOW_DB:-mlflow_db}
       MLFLOW_DEFAULT_ARTIFACT_ROOT: s3://processed-data/mlflow-artifacts
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
@@ -549,7 +570,7 @@ services:
       mlflow server
         --host 0.0.0.0
         --port 5000
-        --backend-store-uri postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+        --backend-store-uri postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${MLFLOW_DB:-mlflow_db}
         --default-artifact-root s3://processed-data/mlflow-artifacts
     ports:
       - "5001:5000"
